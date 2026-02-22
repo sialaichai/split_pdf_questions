@@ -1,0 +1,5 @@
+{
+  "name": "Exam Splitter AI",
+  "description": "An intelligent PDF tool that automatically identifies exam questions and splits them into individual PDF files using Gemini's visual reasoning.",
+  "requestFramePermissions": []
+}
