@@ -25,10 +25,33 @@ export interface SplitResult {
   reasoning: string;
 }
 
+export interface OCRWord {
+  text: string;
+  bbox: {
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+  };
+}
+
+export interface OCRPage {
+  words: OCRWord[];
+  width: number;
+  height: number;
+}
+
+export interface PDFPageImage {
+  dataUrl: string;
+  width: number;
+  height: number;
+}
+
 export enum AppStatus {
   IDLE = 'IDLE',
   UPLOADING = 'UPLOADING',
   ANALYZING = 'ANALYZING',
+  OCR = 'OCR',
   SPLITTING = 'SPLITTING',
   READY = 'READY',
   ERROR = 'ERROR'

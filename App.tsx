@@ -1,37 +1,79 @@
 
-import React, { useState, useRef } from 'react';
-import { FileUp, AlertCircle, RefreshCw, Layers, Archive } from 'lucide-react';
+import React, { useState, useRef, useEffect } from 'react';
+import { FileUp, AlertCircle, RefreshCw, Layers, Archive, Terminal } from 'lucide-react';
 import JSZip from 'jszip';
-import { AppStatus, QuestionRange } from './types';
-import { pdfToImages, extractQuestionContent } from './services/pdfProcessor';
+import { AppStatus, QuestionRange, OCRPage, PDFPageImage } from './types';
+import { pdfToImages, extractQuestionContent, performOCR, extractTextFromPDF } from './services/pdfProcessor';
 import { analyzeExamBoundaries } from './services/geminiService';
 import { LoadingOverlay } from './components/LoadingOverlay';
 import { QuestionCard } from './components/QuestionCard';
+
+console.log("App.tsx: Module loaded.");
 
 const App: React.FC = () => {
   const [status, setStatus] = useState<AppStatus>(AppStatus.IDLE);
   const [error, setError] = useState<string | null>(null);
   const [questions, setQuestions] = useState<QuestionRange[]>([]);
   const [fileName, setFileName] = useState<string | null>(null);
+  const [ocrProgress, setOcrProgress] = useState<number>(0);
+  const [logs, setLogs] = useState<string[]>([]);
+  const [showLogs, setShowLogs] = useState(false);
   
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pdfBufferRef = useRef<ArrayBuffer | null>(null);
 
+  const addLog = (msg: string) => {
+    console.log(msg);
+    setLogs(prev => [...prev, `[${new Date().toLocaleTimeString()}] ${msg}`]);
+  };
+
+  useEffect(() => {
+    addLog("App: Component mounted.");
+  }, []);
+
   const processBuffer = async (buffer: ArrayBuffer, name: string) => {
     try {
+      addLog(`App: Starting process for ${name}...`);
       setFileName(name);
       setError(null);
       pdfBufferRef.current = buffer;
       setStatus(AppStatus.ANALYZING);
       const blob = new Blob([buffer], { type: 'application/pdf' });
+      
+      addLog("App: Converting PDF to images...");
       const images = await pdfToImages(blob as any);
-      const boundaries = await analyzeExamBoundaries(images);
+      addLog(`App: Generated ${images.length} images.`);
+      
+      addLog("App: Analyzing boundaries with Gemini...");
+      const boundaries = await analyzeExamBoundaries(images.map(img => img.dataUrl));
+      addLog(`App: Boundaries detected for ${boundaries.length} questions.`);
+      
+      setStatus(AppStatus.OCR);
+      setOcrProgress(0);
+      
+      // Smart Skip: Try direct text extraction first
+      addLog("App: Checking if PDF has selectable text...");
+      let ocrData = await extractTextFromPDF(pdfBufferRef.current);
+      
+      if (ocrData) {
+        addLog("App: Selectable text found! Skipping OCR for speed.");
+        setOcrProgress(100);
+      } else {
+        addLog("App: No selectable text found. Starting Tesseract OCR...");
+        ocrData = await performOCR(images, (progress) => {
+          setOcrProgress(Math.round(progress * 100));
+        });
+        addLog(`App: OCR complete. Data for ${ocrData.length} pages.`);
+      }
       
       setStatus(AppStatus.SPLITTING);
+      addLog("App: Starting PDF splitting...");
       const splitQuestions: QuestionRange[] = [];
       for (const boundary of boundaries) {
         if (!pdfBufferRef.current) continue;
-        const pdfBlob = await extractQuestionContent(pdfBufferRef.current, boundary.parts);
+        addLog(`App: Processing question ${boundary.questionNumber}...`);
+        // Use a copy of the buffer to prevent detachment issues
+        const pdfBlob = await extractQuestionContent(pdfBufferRef.current.slice(0), boundary.parts, ocrData);
         splitQuestions.push({
           id: Math.random().toString(36).substring(2, 11),
           title: boundary.questionNumber,
@@ -42,7 +84,9 @@ const App: React.FC = () => {
       }
       setQuestions(splitQuestions);
       setStatus(AppStatus.READY);
+      addLog("App: Process complete!");
     } catch (err: any) {
+      addLog(`App Error: ${err.message || String(err)}`);
       setError(err.message || "Error processing the PDF.");
       setStatus(AppStatus.ERROR);
     }
@@ -120,6 +164,13 @@ const App: React.FC = () => {
             </div>
           </div>
           <div className="flex items-center space-x-4">
+            <button 
+              onClick={() => setShowLogs(!showLogs)} 
+              className="text-slate-400 hover:text-indigo-600 transition-colors"
+              title="Show Debug Logs"
+            >
+              <Terminal size={20} />
+            </button>
             {status !== AppStatus.IDLE && (
               <button onClick={reset} className="text-slate-500 hover:text-indigo-600 flex items-center space-x-2 text-sm font-medium transition-colors">
                 <RefreshCw size={16} />
@@ -131,6 +182,15 @@ const App: React.FC = () => {
       </header>
 
       <main className="w-full max-w-4xl px-4 flex-grow pb-12">
+        {showLogs && (
+          <div className="mb-8 bg-slate-900 text-slate-300 p-4 rounded-xl font-mono text-xs max-h-48 overflow-y-auto border border-slate-700 shadow-lg">
+            <div className="flex justify-between items-center mb-2 border-b border-slate-700 pb-2">
+              <span className="font-bold text-indigo-400 uppercase tracking-widest">Debug Console</span>
+              <button onClick={() => setLogs([])} className="hover:text-white transition-colors">Clear</button>
+            </div>
+            {logs.length === 0 ? <p className="italic opacity-50">No logs yet...</p> : logs.map((log, i) => <div key={i}>{log}</div>)}
+          </div>
+        )}
         {status === AppStatus.IDLE && (
           <div className="mt-12">
             <div className="border-3 border-dashed border-slate-300 rounded-3xl p-12 flex flex-col items-center justify-center bg-white shadow-xl text-center">
@@ -157,6 +217,12 @@ const App: React.FC = () => {
         )}
 
         {status === AppStatus.ANALYZING && <LoadingOverlay message="Detecting question boundaries..." />}
+        {status === AppStatus.OCR && (
+          <LoadingOverlay 
+            message={`Performing OCR (Searchable Text)... ${ocrProgress}%`} 
+            progress={ocrProgress}
+          />
+        )}
         {status === AppStatus.SPLITTING && <LoadingOverlay message="Extracting segments..." />}
 
         {status === AppStatus.READY && (
